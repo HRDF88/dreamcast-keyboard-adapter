@@ -4,14 +4,11 @@
 #include <cstring>
 
 #include "DreamcastKeyboardReport.h"
+#include "MockDreamcastKeyboardInput.h"
 
 namespace {
 
 constexpr uint8_t TEST_BUTTON_PIN = 0;
-
-// Code HID brut de la touche A.
-// Selon la disposition choisie dans macOS, elle peut produire "a" ou "q".
-constexpr uint8_t HID_USAGE_A = 0x04;
 
 BleKeyboard bleKeyboard(
     "Dreamcast KB Test",
@@ -19,16 +16,45 @@ BleKeyboard bleKeyboard(
     100
 );
 
-bool previousButtonPressed = false;
+MockDreamcastKeyboardInput keyboardInput(TEST_BUTTON_PIN);
+
+DreamcastKeyboardReport previousReport{};
+
+bool hasPreviousReport = false;
 bool previousConnectionState = false;
 
-/**
- * Convertit un rapport Dreamcast en rapport Bluetooth HID.
- *
- * L'octet ledState n'est pas envoyé au Mac :
- * dans un rapport HID sortant, le deuxième octet est réservé et doit rester à 0.
- */
-void sendDreamcastReport(const DreamcastKeyboardReport& dreamcastReport) {
+bool reportsAreEqual(
+    const DreamcastKeyboardReport& first,
+    const DreamcastKeyboardReport& second
+) {
+    return first.modifiers == second.modifiers
+        && first.ledState == second.ledState
+        && std::memcmp(
+            first.keys,
+            second.keys,
+            sizeof(first.keys)
+        ) == 0;
+}
+
+bool hasPressedKeys(
+    const DreamcastKeyboardReport& report
+) {
+    if (report.modifiers != 0) {
+        return true;
+    }
+
+    for (const uint8_t key : report.keys) {
+        if (key != 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void sendDreamcastReport(
+    const DreamcastKeyboardReport& dreamcastReport
+) {
     KeyReport hidReport{};
 
     hidReport.modifiers = dreamcastReport.modifiers;
@@ -43,34 +69,22 @@ void sendDreamcastReport(const DreamcastKeyboardReport& dreamcastReport) {
     bleKeyboard.sendReport(&hidReport);
 }
 
-/**
- * Simule temporairement un rapport provenant du clavier Dreamcast.
- */
-DreamcastKeyboardReport createTestReport(bool buttonPressed) {
-    DreamcastKeyboardReport report{};
-
-    if (buttonPressed) {
-        report.keys[0] = HID_USAGE_A;
-    }
-
-    return report;
-}
-
 } // namespace
 
 void setup() {
     Serial.begin(115200);
 
-    pinMode(TEST_BUTTON_PIN, INPUT_PULLUP);
+    keyboardInput.begin();
 
-    Serial.println("Demarrage du pont Dreamcast vers Bluetooth...");
+    Serial.println(
+        "Demarrage du pont Dreamcast vers Bluetooth..."
+    );
+
     bleKeyboard.begin();
 }
 
 void loop() {
     const bool connected = bleKeyboard.isConnected();
-    const bool buttonPressed =
-        digitalRead(TEST_BUTTON_PIN) == LOW;
 
     if (connected != previousConnectionState) {
         Serial.println(
@@ -81,30 +95,38 @@ void loop() {
 
         previousConnectionState = connected;
 
-        if (!connected) {
-            previousButtonPressed = false;
-        }
+        // Force l'envoi de l'état actuel lors d'une reconnexion.
+        hasPreviousReport = false;
     }
 
-    if (!connected) {
-        delay(20);
+    DreamcastKeyboardReport currentReport{};
+
+    if (!keyboardInput.read(currentReport)) {
+        delay(5);
         return;
     }
 
-    if (buttonPressed != previousButtonPressed) {
-        const DreamcastKeyboardReport report =
-            createTestReport(buttonPressed);
+    if (
+        connected
+        && (
+            !hasPreviousReport
+            || !reportsAreEqual(
+                currentReport,
+                previousReport
+            )
+        )
+    ) {
+        sendDreamcastReport(currentReport);
 
-        sendDreamcastReport(report);
+        previousReport = currentReport;
+        hasPreviousReport = true;
 
         Serial.println(
-            buttonPressed
-                ? "Touche HID enfoncee"
-                : "Touche HID relachee"
+            hasPressedKeys(currentReport)
+                ? "Rapport : touche enfoncee"
+                : "Rapport : toutes les touches relachees"
         );
-
-        previousButtonPressed = buttonPressed;
     }
 
-    delay(10);
+    delay(5);
 }
