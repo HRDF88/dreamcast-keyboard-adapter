@@ -1,7 +1,17 @@
 #include <Arduino.h>
 #include <BleKeyboard.h>
 
-constexpr uint8_t TEST_BUTTON_PIN = 0; // bouton BOOT / GPIO0
+#include <cstring>
+
+#include "DreamcastKeyboardReport.h"
+
+namespace {
+
+constexpr uint8_t TEST_BUTTON_PIN = 0;
+
+// Code HID brut de la touche A.
+// Selon la disposition choisie dans macOS, elle peut produire "a" ou "q".
+constexpr uint8_t HID_USAGE_A = 0x04;
 
 BleKeyboard bleKeyboard(
     "Dreamcast KB Test",
@@ -9,43 +19,92 @@ BleKeyboard bleKeyboard(
     100
 );
 
+bool previousButtonPressed = false;
 bool previousConnectionState = false;
+
+/**
+ * Convertit un rapport Dreamcast en rapport Bluetooth HID.
+ *
+ * L'octet ledState n'est pas envoyé au Mac :
+ * dans un rapport HID sortant, le deuxième octet est réservé et doit rester à 0.
+ */
+void sendDreamcastReport(const DreamcastKeyboardReport& dreamcastReport) {
+    KeyReport hidReport{};
+
+    hidReport.modifiers = dreamcastReport.modifiers;
+    hidReport.reserved = 0;
+
+    std::memcpy(
+        hidReport.keys,
+        dreamcastReport.keys,
+        sizeof(hidReport.keys)
+    );
+
+    bleKeyboard.sendReport(&hidReport);
+}
+
+/**
+ * Simule temporairement un rapport provenant du clavier Dreamcast.
+ */
+DreamcastKeyboardReport createTestReport(bool buttonPressed) {
+    DreamcastKeyboardReport report{};
+
+    if (buttonPressed) {
+        report.keys[0] = HID_USAGE_A;
+    }
+
+    return report;
+}
+
+} // namespace
 
 void setup() {
     Serial.begin(115200);
+
     pinMode(TEST_BUTTON_PIN, INPUT_PULLUP);
 
-    Serial.println("Demarrage du clavier Bluetooth...");
+    Serial.println("Demarrage du pont Dreamcast vers Bluetooth...");
     bleKeyboard.begin();
 }
 
 void loop() {
-    const bool isConnected = bleKeyboard.isConnected();
+    const bool connected = bleKeyboard.isConnected();
+    const bool buttonPressed =
+        digitalRead(TEST_BUTTON_PIN) == LOW;
 
-    if (isConnected && !previousConnectionState) {
-        Serial.println("Mac connecte");
-    }
+    if (connected != previousConnectionState) {
+        Serial.println(
+            connected
+                ? "Mac connecte"
+                : "Mac deconnecte"
+        );
 
-    if (!isConnected && previousConnectionState) {
-        Serial.println("Mac deconnecte");
-    }
+        previousConnectionState = connected;
 
-    previousConnectionState = isConnected;
-
-    if (isConnected && digitalRead(TEST_BUTTON_PIN) == LOW) {
-        delay(40);
-
-        if (digitalRead(TEST_BUTTON_PIN) == LOW) {
-            Serial.println("Envoi de Hello Dreamcast");
-
-            bleKeyboard.print("Hello Dreamcast");
-            bleKeyboard.write(KEY_RETURN);
-
-            while (digitalRead(TEST_BUTTON_PIN) == LOW) {
-                delay(10);
-            }
+        if (!connected) {
+            previousButtonPressed = false;
         }
     }
 
-    delay(20);
+    if (!connected) {
+        delay(20);
+        return;
+    }
+
+    if (buttonPressed != previousButtonPressed) {
+        const DreamcastKeyboardReport report =
+            createTestReport(buttonPressed);
+
+        sendDreamcastReport(report);
+
+        Serial.println(
+            buttonPressed
+                ? "Touche HID enfoncee"
+                : "Touche HID relachee"
+        );
+
+        previousButtonPressed = buttonPressed;
+    }
+
+    delay(10);
 }
